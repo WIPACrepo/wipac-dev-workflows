@@ -55,16 +55,6 @@ jobs:
       run:
         shell: bash  # the default in containers is 'sh'
     steps:
-      - name: Validate inputs
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$VERSION" && ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::'version' must look like X.Y.Z; got: $VERSION"
-              exit 2
-          fi
-
       - name: Install system packages
         env:
           DNF_PACKAGES: ${{ inputs.dnf-packages }}
@@ -82,7 +72,7 @@ jobs:
       - name: Trust the repo directory  # for build scripts using git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # Get the setup-rust action from the same commit as this workflow file.
+      # Get our own actions from the same commit as this workflow file.
       # (Here, './' is the caller's repo, and naming a version would always lag.)
       - uses: actions/checkout@v7
         with:
@@ -95,45 +85,11 @@ jobs:
           components: ""
           cache-key: el9  # don't share with jobs that build directly on the runner
 
-      - if: inputs.version != ''
-        uses: taiki-e/install-action@v2
+      - uses: ./.wipac-dev-workflows/.github/actions/build-rust-binaries
         with:
-          tool: cargo-edit  # for 'cargo set-version'
-      - if: inputs.version != ''
-        name: Set version
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          # updates each Cargo.toml, and our own packages' entries in Cargo.lock
-          cargo set-version --workspace "$VERSION"
-          git --no-pager diff
-
-      - name: Build
-        env:
-          BUILD_ARGS: ${{ inputs.build-args }}
-          ARCH: ${{ matrix.arch }}
-          VERSION: ${{ inputs.version }}
-          REPO_NAME: ${{ github.event.repository.name }}
-        run: |
-          set -euo pipefail
-          # shellcheck disable=SC2086  # word splitting is intended
-          cargo build --release --locked --message-format=json-render-diagnostics $BUILD_ARGS \
-              > "$RUNNER_TEMP/build.json"
-
-          # let cargo tell us which binaries it built
-          jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' \
-              "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/binaries.txt"
-          if [[ ! -s "$RUNNER_TEMP/binaries.txt" ]]; then
-              echo "::error::No binaries were built by: cargo build --release $BUILD_ARGS"
-              exit 1
-          fi
-
-          # <repo>-<version>-<arch>/<binary> -> release-files/<repo>-<version>-<arch>.tar.gz
-          name="${REPO_NAME}-${VERSION:-dev}-${ARCH}"
-          mkdir -p release-files "$RUNNER_TEMP/$name"
-          xargs -d '\n' cp -t "$RUNNER_TEMP/$name" < "$RUNNER_TEMP/binaries.txt"
-          tar -czvf "release-files/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
+          version: ${{ inputs.version }}
+          build-args: ${{ inputs.build-args }}
+          platform: ${{ matrix.arch }}
 
       - if: inputs.build-rpm
         uses: taiki-e/install-action@v2
@@ -164,7 +120,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: build-rust-${{ matrix.arch }}
+          name: build-rust-files-${{ matrix.arch }}
           path: release-files/*
           if-no-files-found: error
 
@@ -173,19 +129,14 @@ jobs:
     needs: [ build-rust ]  # all architectures must succeed
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7  # our own actions, as above
         with:
-          pattern: build-rust-*
-          path: release-files
-          merge-multiple: true
-      - name: Attach files to GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          cd release-files
-          sha256sum -- * | tee "$RUNNER_TEMP/SHA256SUMS"
-          mv "$RUNNER_TEMP/SHA256SUMS" .
-          gh release upload "v$VERSION" --clobber -- *  # clobber: OK to re-run this job
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: .github/actions
+      - uses: ./.wipac-dev-workflows/.github/actions/attach-release-files
+        with:
+          version: ${{ inputs.version }}
+          artifacts: build-rust-files-*
+          checksums-file: SHA256SUMS

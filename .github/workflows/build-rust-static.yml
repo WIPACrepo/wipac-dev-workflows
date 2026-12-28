@@ -1,0 +1,103 @@
+name: build-rust-static.yml
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: |
+          The version (X.Y.Z, no 'v') to build, whose GitHub release 'v<version>' gets the files.
+          HINT: Use '$ {{ needs.tag-and-release.outputs.version }}' (no space after $)
+          If empty, only check that everything builds; nothing is released.
+        required: false
+        default: ""
+        type: string
+      build-arm:
+        description: "Whether to also build for ARM"
+        required: false
+        default: true
+        type: boolean
+      build-args:
+        description: "Which packages, binaries, and features to build"
+        required: false
+        default: "--workspace --bins"
+        type: string
+      apt-packages:
+        description: |
+          Extra system packages (build tools) needed for the build, separated by spaces.
+          C libraries from here can't be linked: they are built for glibc, not musl.
+        required: false
+        default: ""
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+
+  build-rust-static:
+    name: build-rust-static (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.build-arm && '["x86_64", "aarch64"]' || '["x86_64"]') }}
+    # No container needed, unlike build-rust.yml: static binaries don't use the system's libc
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
+
+      - name: Install system packages
+        env:
+          APT_PACKAGES: ${{ inputs.apt-packages }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          # musl-tools: the C compiler for crates that include C code
+          # shellcheck disable=SC2086  # word splitting is intended
+          sudo apt-get install -y --no-install-recommends musl-tools $APT_PACKAGES
+
+      # Get our own actions from the same commit as this workflow file.
+      # (Here, './' is the caller's repo, and naming a version would always lag.)
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: .github/actions  # only this, so cargo tools don't see other files
+      - uses: ./.wipac-dev-workflows/.github/actions/setup-rust
+        with:
+          components: ""
+      - run: rustup target add "$TARGET"
+
+      - uses: ./.wipac-dev-workflows/.github/actions/build-rust-binaries
+        with:
+          version: ${{ inputs.version }}
+          build-args: ${{ inputs.build-args }}
+          platform: ${{ matrix.arch }}-static
+          target: ${{ env.TARGET }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-rust-static-files-${{ matrix.arch }}
+          path: release-files/*
+          if-no-files-found: error
+
+  release-files:
+    if: inputs.version != ''
+    needs: [ build-rust-static ]  # all architectures must succeed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7  # our own actions, as above
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: .github/actions
+      - uses: ./.wipac-dev-workflows/.github/actions/attach-release-files
+        with:
+          version: ${{ inputs.version }}
+          artifacts: build-rust-static-files-*
+          checksums-file: SHA256SUMS-static

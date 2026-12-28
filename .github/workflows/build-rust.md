@@ -9,6 +9,8 @@ This GitHub Actions **reusable workflow** builds a Rust project's release binari
 * If given a `version`, sets it in every `Cargo.toml` for the build (nothing is committed), and attaches the files to the GitHub release `v<version>`.
 * If not, only checks that everything builds. The files are kept as artifacts of the run.
 
+For binaries that run on any Linux, see [`build-rust-static.yml`](./build-rust-static.md). For a container image, see [`build-rust-image.yml`](./build-rust-image.md).
+
 The project must be at the root of the repo. The Rust version is chosen as in [`lint-rust.yml`](./lint-rust.md).
 
 **Files:**
