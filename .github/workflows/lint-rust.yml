@@ -1,0 +1,63 @@
+name: lint-rust.yml
+
+on:
+  workflow_call:
+    inputs:
+      clippy-args:
+        description: |
+          Which packages, targets, and features clippy checks.
+          Override if, for example, your features are mutually exclusive.
+        required: false
+        default: "--workspace --all-targets --all-features"
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+
+  # One job, so that clippy and doc can share downloads and build outputs.
+  # Each check runs even if an earlier one failed, to report everything at once.
+  lint-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
+
+      # Get the setup-rust action from the same commit as this workflow file.
+      # (Here, './' is the caller's repo, and naming a version would always lag.)
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: .github/actions  # only this, so cargo tools don't see other files
+      - uses: ./.wipac-dev-workflows/.github/actions/setup-rust
+        id: setup  # the checks below only make sense if this succeeded
+        with:
+          tools: cargo-machete
+
+      - name: Formatting (cargo fmt)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo fmt --all -- --check
+
+      - name: Unused dependencies (cargo machete)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo machete
+
+      # --locked: also fails if Cargo.lock is out of date with Cargo.toml
+      - name: Lints (cargo clippy)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          CLIPPY_ARGS: ${{ inputs.clippy-args }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # word splitting is intended
+          cargo clippy --locked $CLIPPY_ARGS -- -D warnings
+
+      - name: Documentation (cargo doc)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --workspace --no-deps

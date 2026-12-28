@@ -1,0 +1,65 @@
+name: Set up Rust
+description: Install the repo's Rust toolchain, restore the cargo cache, and optionally install cargo tools
+
+inputs:
+  tools:
+    description: |
+      Cargo tools to install, separated by commas or newlines (e.g. 'cargo-hack,cargo-nextest').
+      See https://github.com/taiki-e/install-action/blob/main/TOOLS.md
+    required: false
+    default: ""
+  components:
+    description: "Rust components to install, separated by spaces"
+    required: false
+    default: "clippy rustfmt"
+  cache-key:
+    description: "Extra cache key, for jobs whose build outputs shouldn't be shared (e.g. in a container)"
+    required: false
+    default: ""
+  cache:
+    description: "Whether to cache the cargo registry and build outputs ('true' or 'false')"
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Install rustup
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v rustup > /dev/null; then
+            exit 0  # already there on GitHub's runners, but not in most containers
+        fi
+        curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+            | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+        echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+
+    - name: Install Rust toolchain
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        set -euo pipefail
+        if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
+            rustup toolchain install  # no name -> reads the toolchain file
+        else
+            echo "::notice::No rust-toolchain.toml found, using latest stable Rust"
+            rustup update stable --no-self-update
+            rustup default stable
+        fi
+        if [[ -n "$COMPONENTS" ]]; then
+            # shellcheck disable=SC2086  # word splitting is intended
+            rustup component add $COMPONENTS
+        fi
+        rustc --version
+
+    - if: inputs.cache == 'true'
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cache-key }}
+
+    - if: inputs.tools != ''
+      uses: taiki-e/install-action@v2
+      with:
+        tool: ${{ inputs.tools }}

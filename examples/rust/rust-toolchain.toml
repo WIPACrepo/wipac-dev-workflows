@@ -1,0 +1,5 @@
+# Copy to the root of your repo. Used by CI and by local cargo commands.
+# Dependabot opens a PR when there is a new Rust version.
+[toolchain]
+channel = "1.101.0"
+components = ["clippy", "rustfmt"]

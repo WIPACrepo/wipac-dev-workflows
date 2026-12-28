@@ -1,0 +1,107 @@
+name: build-rust-image.yml
+
+on:
+  workflow_call:
+    inputs:
+      image-registry:
+        description: "The image's registry hostname, e.g. ghcr.io, docker.io, harbor.icecube.aq"
+        required: false
+        default: ghcr.io
+        type: string
+      image-namespace:
+        description: "The image's namespace or project path in the registry, e.g. wipacrepo"
+        required: true
+        type: string
+      image-name:
+        description: "The image's name (only the name: no registry, namespace, or tag)"
+        required: true
+        type: string
+      version:
+        description: |
+          The version (X.Y.Z, no 'v') to build and publish.
+          HINT: Use '$ {{ needs.tag-and-release.outputs.version }}' (no space after $)
+          If empty, only check that the image builds; nothing is published.
+        required: false
+        default: ""
+        type: string
+      build-arm:
+        description: "Whether to also build for ARM"
+        required: false
+        default: true
+        type: boolean
+      build-args:
+        description: "Which packages, binaries, and features to build (arguments for cargo, not for docker)"
+        required: false
+        default: "--workspace --bins"
+        type: string
+      apt-packages:
+        description: "Extra Debian packages needed for the build, separated by spaces. Not in the final image."
+        required: false
+        default: ""
+        type: string
+      runtime-image:
+        description: |
+          The base of the final image, if not the default (distroless).
+          Must have the glibc of Debian 13 or newer, e.g. 'debian:trixie-slim'
+        required: false
+        default: ""
+        type: string
+    secrets:
+      registry_username:
+        description: "Not needed for ghcr.io"
+        required: false
+      registry_token:
+        description: "Not needed for ghcr.io"
+        required: false
+
+jobs:
+
+  check:
+    name: check (${{ matrix.arch }})
+    if: inputs.version == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.build-arm && '["x86_64", "aarch64"]' || '["x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
+      # Get the shared Dockerfile from the same commit as this workflow file
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: dockerfiles
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: .wipac-dev-workflows/dockerfiles/rust.Dockerfile
+          push: false
+          build-args: |  # same as below, without VERSION
+            BUILD_ARGS=${{ inputs.build-args }}
+            APT_PACKAGES=${{ inputs.apt-packages }}
+            ${{ inputs.runtime-image != '' && format('RUNTIME_IMAGE={0}', inputs.runtime-image) || '' }}
+
+  publish:
+    if: inputs.version != ''
+    uses: ./.github/workflows/image-publish.yml  # in a reusable workflow, this is our repo, same commit
+    with:
+      image_registry: ${{ inputs.image-registry }}
+      image_namespace: ${{ inputs.image-namespace }}
+      image_name: ${{ inputs.image-name }}
+      mode: BUILD
+      shared_dockerfile: rust
+      build_platforms_csv: ${{ inputs.build-arm && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+      extra_build_tag: ${{ inputs.version }}
+      build_args: |
+        VERSION=${{ inputs.version }}
+        BUILD_ARGS=${{ inputs.build-args }}
+        APT_PACKAGES=${{ inputs.apt-packages }}
+        ${{ inputs.runtime-image != '' && format('RUNTIME_IMAGE={0}', inputs.runtime-image) || '' }}
+    secrets:
+      registry_username: ${{ secrets.registry_username }}
+      registry_token: ${{ secrets.registry_token }}

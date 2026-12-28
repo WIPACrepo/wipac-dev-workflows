@@ -1,0 +1,35 @@
+name: Attach files to a GitHub release
+description: Internal to the build-rust*.yml workflows. Attaches this run's artifacts, and their checksums, to a release
+
+inputs:
+  version:
+    description: "Version of the release, without the 'v'. The release must exist."
+    required: true
+  artifacts:
+    description: "Name pattern of the artifacts to attach"
+    required: true
+  checksums-file:
+    description: "Name of the file to write the SHA-256 checksums to"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        pattern: ${{ inputs.artifacts }}
+        path: release-files
+        merge-multiple: true
+    - name: Attach files to GitHub release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        VERSION: ${{ inputs.version }}
+        CHECKSUMS_FILE: ${{ inputs.checksums-file }}
+      run: |
+        set -euo pipefail
+        cd release-files
+        sha256sum -- * | tee "$RUNNER_TEMP/$CHECKSUMS_FILE"
+        mv "$RUNNER_TEMP/$CHECKSUMS_FILE" .
+        gh release upload "v$VERSION" --clobber -- *  # clobber: OK to re-run this job

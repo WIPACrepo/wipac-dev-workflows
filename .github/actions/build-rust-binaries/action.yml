@@ -1,0 +1,86 @@
+name: Build Rust binaries
+description: Internal to the build-rust*.yml workflows. Builds release binaries into release-files/<repo>-<version>-<platform>.tar.gz
+
+inputs:
+  version:
+    description: "Version (X.Y.Z) to set in each Cargo.toml first. If empty, keep the versions."
+    required: false
+    default: ""
+  build-args:
+    description: "Which packages, binaries, and features to build"
+    required: true
+  platform:
+    description: "Last part of the archive's name (e.g. 'x86_64')"
+    required: true
+  target:
+    description: "Rust target, if not the default. For '*-musl', check that the binaries are static."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Validate version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$VERSION" && ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'version' must look like X.Y.Z; got: $VERSION"
+            exit 2
+        fi
+
+    - if: inputs.version != ''
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-edit  # for 'cargo set-version'
+    - if: inputs.version != ''
+      name: Set version
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        # updates each Cargo.toml, and our own packages' entries in Cargo.lock
+        cargo set-version --workspace "$VERSION"
+        git --no-pager diff
+
+    - name: Build
+      shell: bash
+      env:
+        BUILD_ARGS: ${{ inputs.build-args }}
+        PLATFORM: ${{ inputs.platform }}
+        TARGET: ${{ inputs.target }}
+        VERSION: ${{ inputs.version }}
+        REPO_NAME: ${{ github.event.repository.name }}
+      run: |
+        set -euo pipefail
+        # shellcheck disable=SC2086  # word splitting is intended
+        cargo build --release --locked --message-format=json-render-diagnostics \
+            ${TARGET:+--target "$TARGET"} $BUILD_ARGS > "$RUNNER_TEMP/build.json"
+
+        # let cargo tell us which binaries it built
+        jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' \
+            "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/binaries.txt"
+        if [[ ! -s "$RUNNER_TEMP/binaries.txt" ]]; then
+            echo "::error::No binaries were built by: cargo build --release $BUILD_ARGS"
+            exit 1
+        fi
+
+        # a static binary doesn't name a program interpreter (dynamic loader)
+        if [[ "$TARGET" == *-musl ]]; then
+            while IFS= read -r binary; do
+                headers="$(readelf --program-headers --wide "$binary")"
+                if [[ "$headers" == *INTERP* ]]; then
+                    echo "::error::$(basename "$binary") is not a static binary"
+                    exit 1
+                fi
+            done < "$RUNNER_TEMP/binaries.txt"
+        fi
+
+        # <repo>-<version>-<platform>/<binary> -> release-files/<repo>-<version>-<platform>.tar.gz
+        name="${REPO_NAME}-${VERSION:-dev}-${PLATFORM}"
+        mkdir -p release-files "$RUNNER_TEMP/$name"
+        xargs -d '\n' cp -t "$RUNNER_TEMP/$name" < "$RUNNER_TEMP/binaries.txt"
+        tar -czvf "release-files/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
