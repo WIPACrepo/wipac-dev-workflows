@@ -8,3 +8,9 @@ updates:
       - "/.github/actions/*"  # composite actions
     schedule:
       interval: "weekly"
+
+  # Base images in the shared Dockerfiles
+  - package-ecosystem: "docker"
+    directory: "/dockerfiles"
+    schedule:
+      interval: "weekly"

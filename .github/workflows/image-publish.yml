@@ -96,6 +96,15 @@ on:
         required: false
         type: string
         default: "."
+      shared_dockerfile:
+        description: |
+          IF BUILDING IMAGE (else, var is ignored):
+            If provided, use 'dockerfiles/<shared_dockerfile>.Dockerfile' from the wipac-dev-workflows
+            repo, instead of a Dockerfile in the 'context' directory
+          EXAMPLE: rust
+        required: false
+        type: string
+        default: ""
 
     secrets:
       registry_username:
@@ -615,7 +624,7 @@ jobs:
       - if: inputs.mode == 'BUILD'
         uses: actions/checkout@v7
       - name: "Validate context Dockerfile"
-        if: inputs.mode == 'BUILD'
+        if: inputs.mode == 'BUILD' && inputs.shared_dockerfile == ''
         env:
           CONTEXT: ${{ inputs.context }}
         run: |
@@ -721,10 +730,20 @@ jobs:
           registry: ${{ inputs.image_registry }}
           username: ${{ inputs.image_registry == 'ghcr.io' && github.actor || secrets.registry_username }}
           password: ${{ inputs.image_registry == 'ghcr.io' && secrets.GITHUB_TOKEN || secrets.registry_token }}
+      # Get the shared Dockerfile from the same commit as this workflow file
+      - if: inputs.shared_dockerfile != ''
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: dockerfiles
       - id: build
         uses: docker/build-push-action@v7
         with:
           context: ${{ inputs.context }}
+          # empty -> 'Dockerfile' in the context
+          file: ${{ inputs.shared_dockerfile != '' && format('.wipac-dev-workflows/dockerfiles/{0}.Dockerfile', inputs.shared_dockerfile) || '' }}
           build-args: ${{ inputs.build_args }}
           platforms: ${{ matrix.platform }}
           tags: ${{ inputs.image_registry }}/${{ inputs.image_namespace }}/${{ inputs.image_name }}
