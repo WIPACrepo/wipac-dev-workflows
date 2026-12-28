@@ -25,24 +25,18 @@ jobs:
         with:
           ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
 
-      # FUTURE DEV: keep in sync with .github/actions/setup-rust/action.yml
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
-              rustup toolchain install  # no name -> reads the toolchain file
-          else
-              echo "::notice::No rust-toolchain.toml found, using latest stable Rust"
-              rustup update stable --no-self-update
-              rustup default stable
-          fi
-          rustup component add clippy rustfmt
-          rustc --version
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        id: setup  # last setup step: the checks below only make sense if it succeeded
+      # Get the setup-rust action from the same commit as this workflow file.
+      # (Here, './' is the caller's repo, and naming a version would always lag.)
+      - uses: actions/checkout@v7
         with:
-          tool: cargo-machete
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: .github/actions  # only this, so cargo tools don't see other files
+      - uses: ./.wipac-dev-workflows/.github/actions/setup-rust
+        id: setup  # the checks below only make sense if this succeeded
+        with:
+          tools: cargo-machete
 
       - name: Formatting (cargo fmt)
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}

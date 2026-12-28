@@ -8,6 +8,14 @@ inputs:
       See https://github.com/taiki-e/install-action/blob/main/TOOLS.md
     required: false
     default: ""
+  components:
+    description: "Rust components to install, separated by spaces"
+    required: false
+    default: "clippy rustfmt"
+  cache-key:
+    description: "Extra cache key, for jobs whose build outputs shouldn't be shared (e.g. in a container)"
+    required: false
+    default: ""
   cache:
     description: "Whether to cache the cargo registry and build outputs ('true' or 'false')"
     required: false
@@ -16,10 +24,21 @@ inputs:
 runs:
   using: composite
   steps:
-    # FUTURE DEV: lint-rust.yml and test-rust.yml repeat this step, because a
-    #   reusable workflow can't refer to an action at its own version. Keep in sync.
+    - name: Install rustup
+      shell: bash
+      run: |
+        set -euo pipefail
+        if command -v rustup > /dev/null; then
+            exit 0  # already there on GitHub's runners, but not in most containers
+        fi
+        curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+            | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+        echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+
     - name: Install Rust toolchain
       shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
       run: |
         set -euo pipefail
         if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
@@ -29,11 +48,16 @@ runs:
             rustup update stable --no-self-update
             rustup default stable
         fi
-        rustup component add clippy rustfmt
+        if [[ -n "$COMPONENTS" ]]; then
+            # shellcheck disable=SC2086  # word splitting is intended
+            rustup component add $COMPONENTS
+        fi
         rustc --version
 
     - if: inputs.cache == 'true'
       uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.cache-key }}
 
     - if: inputs.tools != ''
       uses: taiki-e/install-action@v2

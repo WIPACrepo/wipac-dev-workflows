@@ -80,24 +80,21 @@ jobs:
         with:
           ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
 
-      - name: Install Rust toolchain
-        run: |
-          set -euo pipefail
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"  # for build scripts using git
-          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-          export PATH="$HOME/.cargo/bin:$PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
-              rustup toolchain install  # no name -> reads the toolchain file
-          else
-              echo "::notice::No rust-toolchain.toml found, using latest stable Rust"
-              rustup default stable
-          fi
-          rustc --version
-      - uses: Swatinem/rust-cache@v2
+      - name: Trust the repo directory  # for build scripts using git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # Get the setup-rust action from the same commit as this workflow file.
+      # (Here, './' is the caller's repo, and naming a version would always lag.)
+      - uses: actions/checkout@v7
         with:
-          key: el9  # don't share with jobs that build directly on the runner
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .wipac-dev-workflows
+          sparse-checkout: .github/actions  # only this, so cargo tools don't see other files
+      - uses: ./.wipac-dev-workflows/.github/actions/setup-rust
+        with:
+          components: ""
+          cache-key: el9  # don't share with jobs that build directly on the runner
 
       - if: inputs.version != ''
         uses: taiki-e/install-action@v2
