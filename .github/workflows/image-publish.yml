@@ -630,7 +630,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          fail() { echo "::error::$0"; exit 1; }
+          fail() { echo "::error::$1"; exit 1; }
 
           if [[ ! -d "${CONTEXT:-}" ]]; then
             fail "Context ${CONTEXT} does not exist"
