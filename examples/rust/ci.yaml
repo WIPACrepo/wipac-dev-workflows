@@ -1,0 +1,84 @@
+# Copy to: .github/workflows/ci.yaml
+# Replace each '@v...' with the latest release of wipac-dev-workflows.
+name: ci/cd
+
+on:
+  push:
+    branches: [ '**' ]
+    tags-ignore: [ '**' ]
+
+permissions:
+  contents: read
+
+jobs:
+
+  ############################################################################
+  # CHECKS -- on every branch
+  ############################################################################
+
+  lint-rust:
+    uses: WIPACrepo/wipac-dev-workflows/.github/workflows/lint-rust.yml@v...
+
+  test-rust:
+    uses: WIPACrepo/wipac-dev-workflows/.github/workflows/test-rust.yml@v...
+    with:
+      min-coverage: 20
+      # optional:
+      # mongodb-image: mongo:8.0
+      # env: |
+      #   CI_TESTING=1
+
+  # Not on the default branch, where the release build below does the same.
+  build-check:
+    if: format('refs/heads/{0}', github.event.repository.default_branch) != github.ref
+    uses: WIPACrepo/wipac-dev-workflows/.github/workflows/build-rust.yml@v...
+    with:
+      build-rpm: false  # true: needs [package.metadata.generate-rpm] in a Cargo.toml
+
+  # An example of a job of your own
+  no-default-features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: WIPACrepo/wipac-dev-workflows/.github/actions/setup-rust@v...
+      - run: cargo check --locked --workspace --no-default-features
+
+  ############################################################################
+  # RELEASE -- only on the default branch
+  ############################################################################
+
+  tag-and-release:
+    if: format('refs/heads/{0}', github.event.repository.default_branch) == github.ref
+    needs: [ lint-rust, test-rust, no-default-features ]
+    uses: WIPACrepo/wipac-dev-workflows/.github/workflows/tag-and-release.yml@v...
+    permissions: # for GITHUB_TOKEN
+      contents: write
+    with:
+      project-type: rust
+
+  # Both jobs below are skipped if tag-and-release didn't release anything.
+
+  build-release:
+    needs: [ tag-and-release ]
+    if: needs.tag-and-release.outputs.version != ''
+    uses: WIPACrepo/wipac-dev-workflows/.github/workflows/build-rust.yml@v...
+    permissions: # for GITHUB_TOKEN
+      contents: write  # to attach files to the release
+    with:
+      version: ${{ needs.tag-and-release.outputs.version }}
+      build-rpm: false  # same as in build-check
+
+  # Remove if there is no container image. See image-publish.md for all options.
+  image-publish:
+    needs: [ tag-and-release ]
+    if: needs.tag-and-release.outputs.version != ''
+    uses: WIPACrepo/wipac-dev-workflows/.github/workflows/image-publish.yml@v...
+    permissions: # for GITHUB_TOKEN
+      packages: write
+    with:
+      image_namespace: wipacrepo
+      image_name: my-image
+      mode: BUILD
+      build_args: |
+        VERSION=${{ needs.tag-and-release.outputs.version }}
+      extra_build_tag: ${{ needs.tag-and-release.outputs.version }}

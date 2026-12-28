@@ -1,0 +1,19 @@
+# Copy to: .github/workflows/audit.yaml
+name: audit
+
+on:
+  schedule:
+    - cron: "23 9 * * 1"  # Mondays, 09:23 UTC
+  push:
+    branches: [ '**' ]
+    paths:
+      - '**/Cargo.lock'
+      - deny.toml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-rust:
+    uses: WIPACrepo/wipac-dev-workflows/.github/workflows/audit-rust.yml@v...
