@@ -4,7 +4,7 @@ _Source: [WIPACrepo/wipac-dev-workflows/.github/workflows/build-rust.yml](https:
 
 This GitHub Actions **reusable workflow** builds a Rust project's release binaries, and optionally RPMs. It:
 
-* Builds on x86 and ARM.
+* Builds on x86, and on ARM unless turned off.
 * Builds inside AlmaLinux 9, so the binaries run on EL9 and later (and other systems with glibc 2.34 or newer).
 * If given a `version`, sets it in every `Cargo.toml` for the build (nothing is committed), and attaches the files to the GitHub release `v<version>`.
 * If not, only checks that everything builds. The files are kept as artifacts of the run.
@@ -17,7 +17,7 @@ The project must be at the root of the repo. The Rust version is chosen as in [`
 * `<package>-<version>-1.<arch>.rpm`: one per package with RPM metadata, if `build-rpm` is on. RPMs are not signed.
 * `SHA256SUMS` (releases only)
 
-**ARM is best effort:** if only the ARM build fails, the workflow still succeeds, and the release has a warning and no ARM files.
+If any build fails, the workflow fails and no files are attached to the release. If your project can't be built for ARM, set `build-arm: false`.
 
 ---
 

@@ -19,7 +19,7 @@ on:
         default: false
         type: boolean
       build-arm:
-        description: "Whether to also build for ARM (a failure there doesn't fail the workflow)"
+        description: "Whether to also build for ARM"
         required: false
         default: true
         type: boolean
@@ -48,7 +48,6 @@ jobs:
       matrix:
         arch: ${{ fromJSON(inputs.build-arm && '["x86_64", "aarch64"]' || '["x86_64"]') }}
     runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
-    continue-on-error: ${{ matrix.arch == 'aarch64' }}  # ARM is nice to have
     # Programs need at least the glibc version they were built with. Building on
     # EL9, rather than on the newer Ubuntu runner, makes them run on EL9 and later.
     container: almalinux:9
@@ -171,7 +170,7 @@ jobs:
 
   release-files:
     if: inputs.version != ''
-    needs: [ build-rust ]  # an ARM failure doesn't count, see 'continue-on-error'
+    needs: [ build-rust ]  # all architectures must succeed
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -184,13 +183,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ inputs.version }}
-          BUILD_ARM: ${{ inputs.build-arm }}
         run: |
           set -euo pipefail
           cd release-files
-          if [[ "$BUILD_ARM" == "true" ]] && ! compgen -G '*-aarch64.tar.gz' > /dev/null; then
-              echo "::warning::The ARM build failed; releasing v$VERSION without ARM files"
-          fi
           sha256sum -- * | tee "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" .
           gh release upload "v$VERSION" --clobber -- *  # clobber: OK to re-run this job
