@@ -1,0 +1,199 @@
+name: build-rust.yml
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: |
+          The version (X.Y.Z, no 'v') to build, whose GitHub release 'v<version>' gets the files.
+          HINT: Use '$ {{ needs.tag-and-release.outputs.version }}' (no space after $)
+          If empty, only check that everything builds; nothing is released.
+        required: false
+        default: ""
+        type: string
+      build-rpm:
+        description: |
+          Whether to also build an RPM for each package that has a
+          [package.metadata.generate-rpm] section in its Cargo.toml
+        required: false
+        default: false
+        type: boolean
+      build-arm:
+        description: "Whether to also build for ARM (a failure there doesn't fail the workflow)"
+        required: false
+        default: true
+        type: boolean
+      build-args:
+        description: "Which packages, binaries, and features to build"
+        required: false
+        default: "--workspace --bins"
+        type: string
+      dnf-packages:
+        description: |
+          Extra system packages needed for the build, separated by spaces.
+          Already there: gcc, gcc-c++, make, cmake, perl, openssl-devel, pkgconf, git
+        required: false
+        default: ""
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+
+  build-rust:
+    name: build-rust (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.build-arm && '["x86_64", "aarch64"]' || '["x86_64"]') }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    continue-on-error: ${{ matrix.arch == 'aarch64' }}  # ARM is nice to have
+    # Programs need at least the glibc version they were built with. Building on
+    # EL9, rather than on the newer Ubuntu runner, makes them run on EL9 and later.
+    container: almalinux:9
+    defaults:
+      run:
+        shell: bash  # the default in containers is 'sh'
+    steps:
+      - name: Validate inputs
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$VERSION" && ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::'version' must look like X.Y.Z; got: $VERSION"
+              exit 2
+          fi
+
+      - name: Install system packages
+        env:
+          DNF_PACKAGES: ${{ inputs.dnf-packages }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # word splitting is intended
+          dnf install -y \
+              gcc gcc-c++ make cmake perl openssl-devel pkgconf-pkg-config \
+              git jq tar gzip findutils $DNF_PACKAGES
+
+      - uses: actions/checkout@v7  # after installing git, else there is no .git directory
+        with:
+          ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
+
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"  # for build scripts using git
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
+              rustup toolchain install  # no name -> reads the toolchain file
+          else
+              echo "::notice::No rust-toolchain.toml found, using latest stable Rust"
+              rustup default stable
+          fi
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: el9  # don't share with jobs that build directly on the runner
+
+      - if: inputs.version != ''
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-edit  # for 'cargo set-version'
+      - if: inputs.version != ''
+        name: Set version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # updates each Cargo.toml, and our own packages' entries in Cargo.lock
+          cargo set-version --workspace "$VERSION"
+          git --no-pager diff
+
+      - name: Build
+        env:
+          BUILD_ARGS: ${{ inputs.build-args }}
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ inputs.version }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # word splitting is intended
+          cargo build --release --locked --message-format=json-render-diagnostics $BUILD_ARGS \
+              > "$RUNNER_TEMP/build.json"
+
+          # let cargo tell us which binaries it built
+          jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' \
+              "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/binaries.txt"
+          if [[ ! -s "$RUNNER_TEMP/binaries.txt" ]]; then
+              echo "::error::No binaries were built by: cargo build --release $BUILD_ARGS"
+              exit 1
+          fi
+
+          # <repo>-<version>-<arch>/<binary> -> release-files/<repo>-<version>-<arch>.tar.gz
+          name="${REPO_NAME}-${VERSION:-dev}-${ARCH}"
+          mkdir -p release-files "$RUNNER_TEMP/$name"
+          xargs -d '\n' cp -t "$RUNNER_TEMP/$name" < "$RUNNER_TEMP/binaries.txt"
+          tar -czvf "release-files/$name.tar.gz" -C "$RUNNER_TEMP" "$name"
+
+      - if: inputs.build-rpm
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-generate-rpm
+      - if: inputs.build-rpm
+        name: Build RPMs
+        run: |
+          set -euo pipefail
+          # directory (relative to the repo root) of each package with RPM metadata
+          cargo metadata --locked --no-deps --format-version 1 | jq -r '
+              .workspace_root as $root
+              | .packages[]
+              | select(.metadata."generate-rpm"?)
+              | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml") | rtrimstr("/")
+          ' > "$RUNNER_TEMP/rpm-packages.txt"
+          if [[ ! -s "$RUNNER_TEMP/rpm-packages.txt" ]]; then
+              echo "::error::'build-rpm' is true, but no Cargo.toml has a [package.metadata.generate-rpm] section"
+              exit 1
+          fi
+          while IFS= read -r dir; do
+              echo "Building RPM for: ${dir:-(root package)}"
+              cargo generate-rpm ${dir:+-p "$dir"} -o release-files/
+          done < "$RUNNER_TEMP/rpm-packages.txt"
+          for rpm in release-files/*.rpm; do
+              rpm -qp --info --list --requires "$rpm"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-rust-${{ matrix.arch }}
+          path: release-files/*
+          if-no-files-found: error
+
+  release-files:
+    if: inputs.version != ''
+    needs: [ build-rust ]  # an ARM failure doesn't count, see 'continue-on-error'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: build-rust-*
+          path: release-files
+          merge-multiple: true
+      - name: Attach files to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          BUILD_ARM: ${{ inputs.build-arm }}
+        run: |
+          set -euo pipefail
+          cd release-files
+          if [[ "$BUILD_ARM" == "true" ]] && ! compgen -G '*-aarch64.tar.gz' > /dev/null; then
+              echo "::warning::The ARM build failed; releasing v$VERSION without ARM files"
+          fi
+          sha256sum -- * | tee "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          gh release upload "v$VERSION" --clobber -- *  # clobber: OK to re-run this job

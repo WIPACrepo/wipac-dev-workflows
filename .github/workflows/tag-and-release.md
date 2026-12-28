@@ -33,6 +33,14 @@ This GitHub Actions **reusable workflow** performs tagging and releasing of a pr
 
 ---
 
+## Outputs
+
+| Name      | Description                                                                                                                          |
+|-----------|--------------------------------------------------------------------------------------------------------------------------------------|
+| `version` | The version just released, without the `v` (e.g. `1.2.3`). Empty if there was no release; use this to skip dependent jobs. |
+
+---
+
 ## Secrets
 
 | Name         | When to Use                                                   | Description                                  |
@@ -72,6 +80,10 @@ jobs:
       PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
 ```
 
+### Rust Project
+
+See [build-rust.md](./build-rust.md), which builds and attaches binaries after the release.
+
 ### Other Language Project
 
 ```yaml
@@ -87,12 +99,12 @@ jobs:
     permissions: # for GITHUB_TOKEN
       contents: write
     with:
-      project-type: rust
+      project-type: go
       release-artifacts: |
         build-logs
-        compiled-rust-proj
+        compiled-go-proj
       more-ignore-paths: |
-        rust-docs/**
+        go-docs/**
 ```
 
 ```yaml
