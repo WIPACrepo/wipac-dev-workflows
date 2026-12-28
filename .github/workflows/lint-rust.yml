@@ -1,0 +1,69 @@
+name: lint-rust.yml
+
+on:
+  workflow_call:
+    inputs:
+      clippy-args:
+        description: |
+          Which packages, targets, and features clippy checks.
+          Override if, for example, your features are mutually exclusive.
+        required: false
+        default: "--workspace --all-targets --all-features"
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+
+  # One job, so that clippy and doc can share downloads and build outputs.
+  # Each check runs even if an earlier one failed, to report everything at once.
+  lint-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
+
+      # FUTURE DEV: keep in sync with .github/actions/setup-rust/action.yml
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
+              rustup toolchain install  # no name -> reads the toolchain file
+          else
+              echo "::notice::No rust-toolchain.toml found, using latest stable Rust"
+              rustup update stable --no-self-update
+              rustup default stable
+          fi
+          rustup component add clippy rustfmt
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        id: setup  # last setup step: the checks below only make sense if it succeeded
+        with:
+          tool: cargo-machete
+
+      - name: Formatting (cargo fmt)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo fmt --all -- --check
+
+      - name: Unused dependencies (cargo machete)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: cargo machete
+
+      # --locked: also fails if Cargo.lock is out of date with Cargo.toml
+      - name: Lints (cargo clippy)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          CLIPPY_ARGS: ${{ inputs.clippy-args }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # word splitting is intended
+          cargo clippy --locked $CLIPPY_ARGS -- -D warnings
+
+      - name: Documentation (cargo doc)
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --locked --workspace --no-deps

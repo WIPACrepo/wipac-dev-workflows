@@ -23,4 +23,5 @@ jobs:
       version-style: 'X.Y'
       more-ignore-paths: |
         !/.github/workflows/*
+        !/.github/actions/**
         .github/workflows/cicd.yml
