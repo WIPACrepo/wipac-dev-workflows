@@ -1,0 +1,24 @@
+name: audit-rust.yml
+
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+
+  # Separate from lint-rust.yml because the result depends on the advisory
+  # database, not only on the commit: a new advisory shouldn't block unrelated PRs.
+  audit-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # uses the repo's deny.toml, if there is one
+      - name: Security advisories (cargo deny)
+        run: cargo deny --locked check advisories
