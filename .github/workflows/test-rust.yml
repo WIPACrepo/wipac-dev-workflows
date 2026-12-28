@@ -1,0 +1,129 @@
+name: test-rust.yml
+
+on:
+  workflow_call:
+    inputs:
+      test-args:
+        description: |
+          Which packages and features to test.
+          Used for both the tests and the doctests, so don't select targets here (e.g. '--lib').
+        required: false
+        default: "--workspace --all-features"
+        type: string
+      min-coverage:
+        description: "Fail if line coverage is below this percentage (0: only report it)"
+        required: false
+        default: 0
+        type: number
+      doctests:
+        description: "Whether to run doctests (they need a second build, and don't count towards coverage)"
+        required: false
+        default: true
+        type: boolean
+      mongodb-image:
+        description: |
+          If set (e.g. 'mongo:8.0'), run this MongoDB image on localhost:27017 during the tests
+        required: false
+        default: ""
+        type: string
+      env:
+        description: |
+          Newline-separated KEY=VALUE environment variables for the tests. Not for secrets.
+          (A caller's own 'env' is not passed on to reusable workflows.)
+        required: false
+        default: ""
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+
+  test-rust:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: ${{ inputs.mongodb-image }}  # empty -> GitHub doesn't start the service
+        ports:
+          - 27017:27017
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}  # lock to triggered commit (github.ref is dynamic)
+
+      # FUTURE DEV: keep in sync with .github/actions/setup-rust/action.yml
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
+              rustup toolchain install  # no name -> reads the toolchain file
+          else
+              echo "::notice::No rust-toolchain.toml found, using latest stable Rust"
+              rustup update stable --no-self-update
+              rustup default stable
+          fi
+          rustup component add llvm-tools  # for cargo-llvm-cov
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Set environment variables for tests
+        if: inputs.env != ''
+        env:
+          TEST_ENV: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+              line="${line#"${line%%[![:space:]]*}"}"  # strip leading whitespace
+              if [[ -z "$line" || "$line" == \#* ]]; then
+                  continue
+              elif [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                  echo "::error::'env' lines must look like KEY=VALUE; got: $line"
+                  exit 2
+              fi
+              echo "$line" >> "$GITHUB_ENV"
+          done <<< "$TEST_ENV"
+
+      # runs the tests (once) and records their coverage
+      - name: Tests (cargo llvm-cov)
+        env:
+          TEST_ARGS: ${{ inputs.test-args }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086  # word splitting is intended
+          cargo llvm-cov --no-report --locked $TEST_ARGS
+
+      - name: Coverage
+        env:
+          MIN_COVERAGE: ${{ inputs.min-coverage }}
+        run: |
+          set -euo pipefail
+          report="$(cargo llvm-cov report --color never)"
+          echo "$report"
+          {
+              echo "### Test coverage"
+              echo '```'
+              echo "$report"
+              echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          # separate from the report above, so the report is shown even on failure
+          cargo llvm-cov report --summary-only --fail-under-lines "$MIN_COVERAGE" > /dev/null \
+              || { echo "::error::Line coverage is below ${MIN_COVERAGE}%"; exit 1; }
+
+      - name: Doctests (cargo test --doc)
+        if: ${{ !cancelled() && inputs.doctests }}
+        env:
+          TEST_ARGS: ${{ inputs.test-args }}
+        run: |
+          set -euo pipefail
+          # 'cargo test --doc' is an error if there is no library to test
+          if ! cargo metadata --locked --no-deps --format-version 1 \
+              | jq -e 'any(.packages[].targets[]; .doctest)' > /dev/null
+          then
+              echo "::notice::No libraries with doctests enabled, skipping"
+              exit 0
+          fi
+          # shellcheck disable=SC2086  # word splitting is intended
+          cargo test --doc --locked $TEST_ARGS
