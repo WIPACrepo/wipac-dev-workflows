@@ -14,6 +14,8 @@ For Rust (see [examples/rust](examples/rust/) for a complete setup):
 * `lint-rust.yml`: Formatting, clippy, unused dependencies, and documentation warnings.
 * `test-rust.yml`: Tests with coverage, optionally with a MongoDB server.
 * `build-rust.yml`: Release binaries and optional RPMs for EL9 and later, on x86 and ARM.
+* `build-rust-static.yml`: Static release binaries, which run on any Linux.
+* `build-rust-image.yml`: Container image, for projects without their own Dockerfile.
 * `audit-rust.yml`: Check dependencies for security advisories.
 * [`setup-rust`](.github/actions/setup-rust/): An action, not a workflow. Sets up Rust and caching for jobs of your own.
 
